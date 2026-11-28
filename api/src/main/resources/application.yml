@@ -1,0 +1,74 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: pricewatch-api
+  datasource:
+    url: ${DB_URL:jdbc:mysql://localhost:3306/pricewatch?useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&serverTimezone=UTC}
+    username: ${DB_USER:pricewatch}
+    password: ${DB_PASSWORD:pricewatch}
+    hikari:
+      maximum-pool-size: 15
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none   # schema is owned by Flyway migrations
+    properties:
+      hibernate:
+        jdbc.time_zone: UTC
+        jdbc.batch_size: 100
+        order_inserts: true
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    consumer:
+      group-id: pricewatch-ingest
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      max-poll-records: 500
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+    listener:
+      ack-mode: record
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+
+pricewatch:
+  topics:
+    price-events: price-events
+    price-events-dlt: price-events.DLT
+    alerts: price-alerts
+  ingest:
+    concurrency: ${INGEST_CONCURRENCY:6}
+    retry:
+      initial-interval-ms: 500
+      multiplier: 2.0
+      max-attempts: 4
+  alerts:
+    # Minimum percentage drop that triggers an alert for watches without a target price
+    min-drop-percent: ${MIN_DROP_PERCENT:5.0}
+    # Do not alert the same watch again within this window unless the price falls further
+    cooldown-hours: 12
+    mail-from: alerts@pricewatch.local
+    mail-enabled: ${MAIL_ENABLED:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+logging:
+  level:
+    com.pricewatch: INFO
+    org.apache.kafka: WARN

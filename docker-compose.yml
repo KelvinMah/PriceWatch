@@ -1,0 +1,117 @@
+name: pricewatch
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: pricewatch
+      MYSQL_USER: pricewatch
+      MYSQL_PASSWORD: pricewatch
+      MYSQL_ROOT_PASSWORD: root
+    command: ["--innodb-buffer-pool-size=1G", "--max-connections=300", "--innodb-flush-log-at-trx-commit=2", "--sync-binlog=0", "--skip-log-bin"]
+    ports: ["3306:3306"]
+    volumes: [mysql-data:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-ppricewatch", "-upricewatch"]
+      interval: 5s
+      retries: 30
+
+  kafka:
+    image: apache/kafka:3.8.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 6
+    ports: ["29092:29092"]
+    volumes: [kafka-data:/var/lib/kafka/data]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 5s
+      retries: 30
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    environment:
+      KAFKA_CLUSTERS_0_NAME: pricewatch
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    ports: ["8085:8080"]
+    depends_on: { kafka: { condition: service_healthy } }
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports: ["8025:8025", "1025:1025"]   # web UI on 8025: every alert email lands here
+
+  api:
+    build: ./api
+    environment:
+      DB_URL: jdbc:mysql://mysql:3306/pricewatch?useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&serverTimezone=UTC
+      DB_USER: pricewatch
+      DB_PASSWORD: pricewatch
+      KAFKA_BOOTSTRAP: kafka:9092
+      MAIL_HOST: mailpit
+      MAIL_PORT: 1025
+    ports: ["8080:8080"]
+    depends_on:
+      mysql: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/8080'"]
+      interval: 5s
+      retries: 40
+
+  mock-retailer:
+    build: ./mock-retailer
+    ports: ["8090:8090"]
+
+  collector:
+    build: ./collector
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      MOCK_RETAILER_URL: http://mock-retailer:8090
+    volumes: [collector-state:/data]
+    depends_on:
+      kafka: { condition: service_healthy }
+      api: { condition: service_healthy }
+      mock-retailer: { condition: service_started }
+
+  # --- on-demand jobs (docker compose --profile <name> run --rm <service>) ---
+
+  backfill:
+    profiles: ["backfill"]
+    build: ./collector
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      MOCK_RETAILER_URL: http://mock-retailer:8090
+    command: ["python", "-m", "pricewatch_collector.backfill", "--records", "1000000", "--days", "365"]
+    depends_on:
+      kafka: { condition: service_healthy }
+      api: { condition: service_healthy }
+      mock-retailer: { condition: service_started }
+
+  analytics:
+    profiles: ["analytics"]
+    build: ./spark
+    environment:
+      JDBC_URL: jdbc:mysql://mysql:3306/pricewatch
+      DB_USER: pricewatch
+      DB_PASSWORD: pricewatch
+      EVERY_MINUTES: "0"
+    volumes: [ivy-cache:/tmp/.ivy2]
+    depends_on:
+      mysql: { condition: service_healthy }
+
+volumes:
+  mysql-data:
+  kafka-data:
+  collector-state:
+  ivy-cache:

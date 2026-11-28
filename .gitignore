@@ -1,0 +1,13 @@
+api/target/
+*.class
+__pycache__/
+*.pyc
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.idea/
+.vscode/
+*.iml
+.DS_Store
+spark-warehouse/
+metastore_db/
